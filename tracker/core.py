@@ -1,4 +1,4 @@
-import os, time, json, hashlib, subprocess, threading
+import os, time, json, hashlib, subprocess, threading, sqlite3
 from pathlib import Path
 from datetime import datetime, date, timedelta
 from collections import defaultdict
@@ -7,7 +7,6 @@ from .config import *
 
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 def db():
- import sqlite3
  c=sqlite3.connect(DB_PATH,timeout=20); c.row_factory=sqlite3.Row; c.execute('PRAGMA journal_mode=WAL'); return c
 def now(): return datetime.now().astimezone().isoformat(timespec='seconds')
 def init():
@@ -18,6 +17,13 @@ def init():
   CREATE TABLE IF NOT EXISTS idle(id INTEGER PRIMARY KEY,start TEXT,end TEXT,seconds INTEGER,status TEXT DEFAULT 'pending',note TEXT);
   CREATE TABLE IF NOT EXISTS logs(id INTEGER PRIMARY KEY,day TEXT,project_id INTEGER,description TEXT,original TEXT,start TEXT,end TEXT,seconds INTEGER DEFAULT 0,adjusted_hours REAL,category TEXT,confidence INTEGER,status TEXT DEFAULT 'draft',evidence TEXT,is_estimated INTEGER DEFAULT 1,created TEXT,updated TEXT);
   CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,log_id INTEGER,at TEXT,action TEXT,before TEXT,after TEXT);''')
+  # One saved log per project and day. Older drafts made redundant by an approved or newer log are removed first;
+  # approved or otherwise reviewed logs are never deleted.
+  c.execute("""DELETE FROM logs WHERE status IN ('draft','pending') AND adjusted_hours IS NULL AND description IS original AND EXISTS(
+   SELECT 1 FROM logs o WHERE o.day=logs.day AND o.project_id IS logs.project_id AND o.id<>logs.id
+   AND (o.status NOT IN ('draft','pending') OR o.adjusted_hours IS NOT NULL OR o.description IS NOT o.original OR o.id>logs.id))""")
+  try:c.execute('CREATE UNIQUE INDEX IF NOT EXISTS logs_one_per_day ON logs(day,IFNULL(project_id,-1))')
+  except sqlite3.IntegrityError:pass  # several reviewed logs already exist for one day; generate() still adds none
 def add_event(ts, workspace, source, category, summary, details=None):
  with db() as c:
   pid=None
@@ -125,9 +131,9 @@ def generate(day=None,project=None):
   if project: sql+=' AND p.name LIKE ?'; args.append('%'+project+'%')
   ev=[dict(x) for x in c.execute(sql+' ORDER BY e.ts',args)]
  groups=defaultdict(list)
- for e in ev: groups[(e['project_id'],e['workspace'])].append(e)
- made=0; updated=0
- for (pid,ws),items in groups.items():
+ for e in ev: groups[e['project_id']].append(e)
+ made=0; updated=0; preserved=0
+ for pid,items in groups.items():
   intervals=[]; parsed=[]
   for e in items:
    try:
@@ -162,12 +168,16 @@ def generate(day=None,project=None):
   st=min(parsed).astimezone().isoformat(timespec='minutes') if parsed else None
   en=max(parsed).astimezone().isoformat(timespec='minutes') if parsed else None
   with db() as c:
-   exists=c.execute("SELECT id,status FROM logs WHERE day=? AND project_id IS ? AND status IN ('draft','pending')",(day,pid)).fetchone()
-   if exists:
-    c.execute('UPDATE logs SET description=?,original=?,start=?,end=?,seconds=?,category=?,confidence=?,evidence=?,updated=? WHERE id=?',(desc,desc,st,en,seconds,cat,conf,ids,now(),exists['id'])); updated+=1
+   c.execute('BEGIN IMMEDIATE')  # the dashboard and the MCP server may generate at the same moment
+   exists=c.execute("SELECT id,status,description,original FROM logs WHERE day=? AND project_id IS ? ORDER BY status IN ('draft','pending'),id DESC",(day,pid)).fetchone()
+   if exists and exists['status'] not in ('draft','pending'):
+    preserved+=1  # already approved: regenerating must neither change it nor add a second log
+   elif exists:
+    kept=exists['description'] if exists['description']!=exists['original'] else desc  # keep the user's wording
+    c.execute('UPDATE logs SET description=?,original=?,start=?,end=?,seconds=?,category=?,confidence=?,evidence=?,updated=? WHERE id=?',(kept,desc,st,en,seconds,cat,conf,ids,now(),exists['id'])); updated+=1
    else:
     c.execute("INSERT INTO logs(day,project_id,description,original,start,end,seconds,category,confidence,status,evidence,created,updated) VALUES(?,?,?,?,?,?,?,?,?,'draft',?,?,?)",(day,pid,desc,desc,st,en,seconds,cat,conf,ids,now(),now())); made+=1
- return {'date':day,'events_analyzed':len(ev),'projects_analyzed':len(groups),'created':made,'updated':updated,'note':'Evidence-based estimated duration only; not verified billable hours.'}
+ return {'date':day,'events_analyzed':len(ev),'projects_analyzed':len(groups),'created':made,'updated':updated,'preserved':preserved,'note':'Evidence-based estimated duration only; not verified billable hours.'}
 
 def logs(where='',args=()):
  with db() as c:

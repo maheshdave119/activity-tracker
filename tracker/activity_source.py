@@ -51,7 +51,7 @@ def _title_phrase(title: str) -> str:
     title = _clean(title).rstrip(".")
     if not title:
         return "the recorded work"
-    if title[0].isupper() and not title.isupper():
+    if re.fullmatch(r"[A-Z][a-z]+", title.split(" ", 1)[0]):  # never PHP, CVE-2026-1 or Rev-A-Shelf
         title = title[0].lower() + title[1:]
     return title
 
@@ -124,6 +124,49 @@ def hours_label(hours: float | None, duration: str | None) -> str:
     return label
 
 
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _duration_text(minutes: int) -> str:
+    hours, rest = divmod(minutes, 60)
+    return " ".join(([f"{hours} h"] if hours else []) + ([f"{rest} min"] if rest or not hours else []))
+
+
+def _merge_same_task(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Last guard before display and export: a task never appears twice in a project.
+
+    Rows are the same task when the source gives them the same task_id or, for sources without ids,
+    when their description is identical. A repeated copy of one entry (same time and hours) counts once.
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    seen: dict[str, set[tuple[Any, Any]]] = {}
+    for row in rows:
+        key = f"id:{row['task_id']}" if row["task_id"] else f"text:{row['description'].lower()}"
+        entry = (row["time"], row["hours"])
+        target = merged.get(key)
+        if target is None:
+            merged[key], seen[key] = row, {entry}
+            continue
+        if entry in seen[key]:
+            continue
+        seen[key].add(entry)
+        if row["time"] and row["time"] not in target["time"].split(", "):
+            target["time"] = ", ".join(part for part in (target["time"], row["time"]) if part)
+        if row["description"] not in target["description"]:
+            target["description"] = f"{target['description']} {row['description']}"
+        if row["hours"] is not None:
+            minutes = round(((target["hours"] or 0) + row["hours"]) * 60)
+            target["hours"], target["duration"] = round(minutes / 60, 2), _duration_text(minutes)
+            target["hours_label"] = hours_label(target["hours"], target["duration"])
+    return list(merged.values())
+
+
 def _task_rows(project_name: str, raw_tasks: list[Any]) -> list[dict[str, Any]]:
     rows = []
     for task in raw_tasks:
@@ -133,24 +176,20 @@ def _task_rows(project_name: str, raw_tasks: list[Any]) -> list[dict[str, Any]]:
             continue
         if task.get("minutes") == 0 and not (task.get("description") or task.get("user_requests")):
             continue
-        hours = task.get("hours")
-        if isinstance(hours, str):
-            try:
-                hours = float(hours)
-            except ValueError:
-                hours = None
+        hours = _number(task.get("hours"))
         duration = task.get("duration") if isinstance(task.get("duration"), str) else None
         description = _clean(task.get("description") or "") or describe_task(task)
         rows.append({
             "project": project_name,
+            "task_id": _clean(task.get("task_id") or ""),
             "description": description,
             "time": _clean(task.get("time") or ""),
             "hours": hours,
             "duration": duration,
-            "hours_label": hours_label(hours if isinstance(hours, (int, float)) else None, duration),
+            "hours_label": hours_label(hours, duration),
             "category": _clean(task.get("category") or ""),
         })
-    return rows
+    return _merge_same_task(rows)
 
 
 def normalize_report(payload: dict[str, Any], requested_day: str, source_name: str) -> dict[str, Any]:

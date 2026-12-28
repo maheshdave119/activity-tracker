@@ -67,6 +67,8 @@ Open the separate dashboard:
 
 The dashboard generates the timelog from a connected MCP server, not from the local event table. The default server is the Cursor timelog MCP (`generate_timelog`). To connect a different server later, set `ACTIVITY_MCP_COMMAND`, `ACTIVITY_MCP_ARGS`, `ACTIVITY_MCP_PYTHONPATH` and `ACTIVITY_MCP_TOOL` in the config file. The tool should return projects with tasks (description, time, hours) or the Cursor timelog shape.
 
+Each task appears once per project and day. The timelog source consolidates activities; the dashboard additionally merges rows with the same `task_id` (or, for sources without ids, an identical description). Saved logs from `generate_today_timelog` are limited to one per project and day: approved logs are never changed or duplicated, and edited descriptions are kept.
+
 Use **Generate Today's Timelog**, the date field, and the project filter. **Copy all**, **Copy project** and **Copy** use the rows on screen. **Export CSV** downloads the same date and project filter. Hours are approximate. A date with no recorded activity shows an empty state.
 
 ## Install / repair the Cursor extension separately

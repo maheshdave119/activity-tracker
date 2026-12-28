@@ -58,6 +58,30 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(hours_label(None, None), "To be confirmed")
         self.assertEqual(hours_label(0.83, "50 min"), "0.83 h (50 min)")
 
+    def test_acronym_is_not_lower_cased(self):
+        text = describe_task({"task": "PHP vulnerability CVE-2026-151113", "category": "General"})
+        self.assertEqual(text, "Worked on PHP vulnerability CVE-2026-151113.")
+
+
+class DuplicateGuardTests(unittest.TestCase):
+    def rows(self, tasks):
+        report = normalize_report({"projects": [{"project": "demo", "tasks": tasks}]}, "2026-12-24", "x")
+        return report["projects"][0]["tasks"], report["total_hours"]
+
+    def test_same_task_id_is_one_row(self):
+        rows, total = self.rows([
+            {"task_id": "a", "description": "Checked staging.", "time": "9:00 AM", "hours": 0.25},
+            {"task_id": "a", "description": "Checked production.", "time": "2:00 PM", "hours": 0.5}])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["description"], "Checked staging. Checked production.")
+        self.assertEqual((rows[0]["hours_label"], total), ("0.75 h (45 min)", 0.75))
+
+    def test_identical_text_without_id_is_one_row_and_exact_copy_counts_once(self):
+        same = {"description": "Did it.", "time": "9:00 AM", "hours": 1}
+        rows, total = self.rows([same, dict(same), {**same, "time": "1:00 PM"}, {"description": "Other.", "hours": 1}])
+        self.assertEqual([row["hours"] for row in rows], [2, 1])
+        self.assertEqual(total, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
